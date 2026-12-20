@@ -1,0 +1,517 @@
+import { useEffect, useState } from 'react';
+import { BellRing, CheckCircle2, X } from 'lucide-react';
+import {
+  EJEMPLOS,
+  FichaSalud,
+  Registro,
+  SalarioPersona,
+  VehiculoPerfil,
+  cargar,
+  eur,
+  fechaTxt,
+  guardar,
+} from './store';
+import { descargarAlarmaICS, etiquetaAlarmaMovil } from './ics';
+import { borrarDoc, borrarTodosLosDocs } from './archivos';
+import { DatosVexa, crearCopiaCompleta } from './copia';
+import { cargarConfigSync, cerrarSesionSync, subirCopiaSync } from './sincronizacion';
+import { OfflineIndicator } from './pwa/PWAComponents';
+import { SOSModal } from './components/SOSModal';
+import Login from './screens/Login';
+import Home from './screens/Home';
+import Calendario from './screens/Calendario';
+import Registros from './screens/Registros';
+import Salario from './screens/Salario';
+import Ajustes from './screens/Ajustes';
+import Manual from './screens/Manual';
+import Ficha from './screens/Ficha';
+import Nuevo from './screens/Nuevo';
+
+type TabId = 'inicio' | 'calendario' | 'registros' | 'salario' | 'ajustes' | 'manual';
+type PantallaState = { tipo: 'nuevo' } | { tipo: 'ficha'; id: string } | null;
+
+const TABS: [TabId, string][] = [
+  ['inicio', 'Inicio'],
+  ['calendario', 'Calendario'],
+  ['registros', 'Registros'],
+  ['salario', 'Salario'],
+  ['ajustes', 'Ajustes'],
+  ['manual', '📖 Manual'],
+];
+
+export default function App() {
+  const [listo, setListo] = useState(false);
+  const [registros, setRegistros] = useState<Registro[]>([]);
+  const [escaneos, setEscaneos] = useState(0);
+  const [extras, setExtras] = useState<string[]>([]);
+  const [miembrosExtra, setMiembrosExtra] = useState<string[]>([]);
+  const [vehiculosExtra, setVehiculosExtra] = useState<string[]>([]);
+  const [vehiculosPerfiles, setVehiculosPerfiles] = useState<Record<string, VehiculoPerfil>>({});
+  const [fichasSalud, setFichasSalud] = useState<Record<string, FichaSalud>>({});
+  const [salarios, setSalarios] = useState<Record<string, SalarioPersona>>({});
+  const [entrado, setEntrado] = useState(false);
+  const [tab, setTab] = useState<TabId>('inicio');
+  const [pantalla, setPantalla] = useState<PantallaState>(null);
+  const [sosOpen, setSosOpen] = useState(false);
+  const [sosMiembro, setSosMiembro] = useState<string | null>(null);
+  const [recienGuardados, setRecienGuardados] = useState<Registro[] | null>(null);
+  const [alarmaGuardadaIds, setAlarmaGuardadaIds] = useState<string[]>([]);
+
+  // Carga inicial desde el almacenamiento local del dispositivo
+  useEffect(() => {
+    (async () => {
+      setRegistros(await cargar<Registro[]>('registros', EJEMPLOS));
+      setEscaneos(await cargar<number>('escaneos', 0));
+      // Limpieza de la antigua prueba de 15 días: ya no hay límite.
+      try {
+        localStorage.removeItem('CapacitorStorage.inicioPrueba');
+        localStorage.removeItem('inicioPrueba');
+      } catch {
+        /* sin almacenamiento */
+      }
+      setEntrado(await cargar<boolean>('entrado', false));
+      setExtras(await cargar<string[]>('categorias', []));
+      setMiembrosExtra(await cargar<string[]>('miembros', []));
+      setVehiculosExtra(await cargar<string[]>('vehiculos', []));
+      setVehiculosPerfiles(await cargar<Record<string, VehiculoPerfil>>('vehiculosPerfiles', {}));
+      setFichasSalud(await cargar<Record<string, FichaSalud>>('fichasSalud', {}));
+      setSalarios(await cargar<Record<string, SalarioPersona>>('salarios', {}));
+      setListo(true);
+    })();
+  }, []);
+
+  // Guardado automático local
+  useEffect(() => {
+    if (listo) void guardar('registros', registros);
+  }, [registros, listo]);
+  useEffect(() => {
+    if (listo) void guardar('escaneos', escaneos);
+  }, [escaneos, listo]);
+  useEffect(() => {
+    if (listo) void guardar('entrado', entrado);
+  }, [entrado, listo]);
+  useEffect(() => {
+    if (listo) void guardar('categorias', extras);
+  }, [extras, listo]);
+  useEffect(() => {
+    if (listo) void guardar('miembros', miembrosExtra);
+  }, [miembrosExtra, listo]);
+  useEffect(() => {
+    if (listo) void guardar('vehiculos', vehiculosExtra);
+  }, [vehiculosExtra, listo]);
+  useEffect(() => {
+    if (listo) void guardar('vehiculosPerfiles', vehiculosPerfiles);
+  }, [vehiculosPerfiles, listo]);
+  useEffect(() => {
+    if (listo) void guardar('fichasSalud', fichasSalud);
+  }, [fichasSalud, listo]);
+  useEffect(() => {
+    if (listo) void guardar('salarios', salarios);
+  }, [salarios, listo]);
+
+
+  const abrir = (id: string) => setPantalla({ tipo: 'ficha', id });
+  const nuevo = () => setPantalla({ tipo: 'nuevo' });
+  const cerrar = () => setPantalla(null);
+  const abrirSOS = (miembro?: string) => {
+    setSosMiembro(miembro || null);
+    setSosOpen(true);
+  };
+
+  const marcarPagado = (id: string) => {
+    setRegistros((r) =>
+      r.map((x) => (x.id === id ? { ...x, pagado: true, pendienteManual: false } : x))
+    );
+    cerrar();
+  };
+
+  const marcarPendiente = (id: string, cerrarDespues = false) => {
+    setRegistros((r) =>
+      r.map((x) =>
+        x.id === id ? { ...x, pagado: false, pendienteManual: x.esCita ? true : false } : x
+      )
+    );
+    if (cerrarDespues) cerrar();
+  };
+
+  const actualizar = (id: string, patch: Partial<Registro>) =>
+    setRegistros((r) => r.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+
+  const eliminar = (id: string) => {
+    const rr = registros.find((x) => x.id === id);
+    if (rr?.docs) rr.docs.forEach((d) => void borrarDoc(d));
+    setRegistros((r) => r.filter((x) => x.id !== id));
+    cerrar();
+  };
+
+  const anadir = (nuevos: Registro[]) => {
+    setRegistros((r) => [...r, ...nuevos]);
+    cerrar();
+    if (nuevos.length > 0) {
+      const principales: Registro[] = [nuevos[0]];
+      const ultimo = nuevos[nuevos.length - 1];
+      if (ultimo && ultimo.id !== nuevos[0].id && ultimo.concepto !== nuevos[0].concepto) {
+        principales.push(ultimo);
+      }
+      setAlarmaGuardadaIds([]);
+      setRecienGuardados(principales);
+    }
+  };
+
+  const nuevaCategoria = (n: string) =>
+    setExtras((e) => (e.some((x) => x.toLowerCase() === n.toLowerCase()) ? e : [...e, n]));
+
+  const nuevoMiembro = (n: string) =>
+    setMiembrosExtra((m) => (m.some((x) => x.toLowerCase() === n.toLowerCase()) ? m : [...m, n]));
+
+  const quitarMiembro = (n: string) => {
+    setMiembrosExtra((m) => m.filter((x) => x !== n));
+    const ficha = fichasSalud[n];
+    if (ficha?.docs) ficha.docs.forEach((d) => void borrarDoc(d));
+    setFichasSalud((prev) => {
+      const next = { ...prev };
+      delete next[n];
+      return next;
+    });
+    setSalarios((prev) => {
+      const next = { ...prev };
+      delete next[n];
+      return next;
+    });
+  };
+
+  const actualizarSalario = (persona: string, datos: SalarioPersona) =>
+    setSalarios((prev) => ({ ...prev, [persona]: datos }));
+
+  const actualizarFichaSalud = (nombreId: string, patch: Partial<FichaSalud>) => {
+    setFichasSalud((prev) => {
+      const actual: FichaSalud = prev[nombreId] || {
+        nombreId,
+        tipo: nombreId.toLowerCase() === 'mascota' ? 'mascota' : 'persona',
+      };
+      return {
+        ...prev,
+        [nombreId]: { ...actual, ...patch, nombreId },
+      };
+    });
+  };
+
+  const nuevoVehiculo = (n: string) =>
+    setVehiculosExtra((v) => (v.some((x) => x.toLowerCase() === n.toLowerCase()) ? v : [...v, n]));
+
+  const quitarVehiculo = (n: string) => {
+    setVehiculosExtra((v) => v.filter((x) => x !== n));
+    setVehiculosPerfiles((prev) => {
+      const next = { ...prev };
+      delete next[n];
+      return next;
+    });
+  };
+
+  const actualizarVehiculoPerfil = (nombre: string, patch: Partial<VehiculoPerfil>) => {
+    setVehiculosPerfiles((prev) => {
+      const actual: VehiculoPerfil = prev[nombre] || { nombre };
+      return {
+        ...prev,
+        [nombre]: { ...actual, ...patch, nombre },
+      };
+    });
+  };
+
+  // Restaurar una copia completa (archivo o nube): reemplaza el estado local.
+  const restaurarCopia = (datos: DatosVexa) => {
+    setRegistros(datos.registros || []);
+    setEscaneos(datos.escaneos || 0);
+    setExtras(datos.categoriasExtra || []);
+    setMiembrosExtra(datos.personas || []);
+    setFichasSalud(datos.fichasSalud || {});
+    setVehiculosExtra(datos.vehiculos || []);
+    setVehiculosPerfiles(datos.vehiculosPerfiles || {});
+    setSalarios(datos.salarios || {});
+    setPantalla(null);
+  };
+
+  // Sincronización automática (si está activada y hay sesión): sube la copia
+  // completa unos segundos después del último cambio. Sin conexión o sin
+  // configurar, no hace nada y la app sigue en local.
+  useEffect(() => {
+    if (!listo || !entrado) return;
+    const cfg = cargarConfigSync();
+    if (!cfg || !cfg.automatica || !navigator.onLine) return;
+    const t = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const copia = await crearCopiaCompleta({
+            registros,
+            escaneos,
+            categoriasExtra: extras,
+            personas: miembrosExtra,
+            fichasSalud,
+            vehiculos: vehiculosExtra,
+            vehiculosPerfiles,
+            salarios,
+          });
+          await subirCopiaSync(cfg, copia);
+        } catch {
+          /* se reintentará con el siguiente cambio o a mano en Ajustes */
+        }
+      })();
+    }, 6000);
+    return () => window.clearTimeout(t);
+  }, [listo, entrado, registros, escaneos, extras, miembrosExtra, fichasSalud, vehiculosExtra, vehiculosPerfiles, salarios]);
+
+  const borrarTodo = () => {
+    // Desconecta la sincronización SOLO en este dispositivo antes de vaciar:
+    // así la copia vacía no se sube sola y no sobrescribe la copia de la nube.
+    // La cuenta y la copia en la nube quedan intactas; se puede volver a
+    // conectar y bajarla cuando se quiera.
+    cerrarSesionSync();
+    registros.forEach((r) => (r.docs || []).forEach((d) => void borrarDoc(d)));
+    Object.values(fichasSalud).forEach((f) => (f.docs || []).forEach((d) => void borrarDoc(d)));
+    void borrarTodosLosDocs();
+    setExtras([]);
+    setMiembrosExtra([]);
+    setVehiculosExtra([]);
+    setVehiculosPerfiles({});
+    setFichasSalud({});
+    setSalarios({});
+    setRegistros([]);
+    setEscaneos(0);
+    setEntrado(false);
+    setTab('inicio');
+    setPantalla(null);
+  };
+
+  if (!listo) return null;
+
+  if (!entrado) {
+    return (
+      <>
+        <OfflineIndicator />
+        <Login
+          onEntrar={() => {
+            setEntrado(true);
+          }}
+        />
+      </>
+    );
+  }
+
+  if (pantalla && pantalla.tipo === 'nuevo') {
+    return (
+      <>
+        <OfflineIndicator />
+        <Nuevo
+          extras={extras}
+          onNuevaCategoria={nuevaCategoria}
+          miembrosExtra={miembrosExtra}
+          onNuevoMiembro={nuevoMiembro}
+          vehiculosExtra={vehiculosExtra}
+          vehiculosPerfiles={vehiculosPerfiles}
+          onNuevoVehiculo={nuevoVehiculo}
+          onActualizarVehiculoPerfil={actualizarVehiculoPerfil}
+          usarEscaneo={() => setEscaneos((e) => e + 1)}
+          onGuardar={anadir}
+          onCancelar={cerrar}
+        />
+      </>
+    );
+  }
+
+  if (pantalla && pantalla.tipo === 'ficha') {
+    const g = registros.find((x) => x.id === pantalla.id);
+    if (g) {
+      return (
+        <>
+          <OfflineIndicator />
+          <Ficha
+            g={g}
+            miembrosExtra={miembrosExtra}
+            onNuevoMiembro={nuevoMiembro}
+            vehiculosExtra={vehiculosExtra}
+            onNuevoVehiculo={nuevoVehiculo}
+            onVolver={cerrar}
+            onPagar={marcarPagado}
+            onReabrir={(id) => marcarPendiente(id, true)}
+            onEliminar={eliminar}
+            onActualizar={actualizar}
+          />
+        </>
+      );
+    }
+  }
+
+  return (
+    <>
+      <div className="no-print">
+        <OfflineIndicator />
+      </div>
+      <div className="app">
+        {tab === 'inicio' && (
+          <Home
+            registros={registros}
+            abrir={abrir}
+            abrirSOS={() => abrirSOS()}
+            onBorrarRegistro={eliminar}
+          />
+        )}
+        {tab === 'calendario' && (
+          <Calendario registros={registros} abrir={abrir} onBorrarRegistro={eliminar} />
+        )}
+        {tab === 'registros' && (
+          <Registros
+            registros={registros}
+            abrir={abrir}
+            nuevo={nuevo}
+            onReabrir={(id) => marcarPendiente(id, false)}
+            onBorrarRegistro={eliminar}
+            extras={extras}
+            miembrosExtra={miembrosExtra}
+            fichasSalud={fichasSalud}
+            vehiculosExtra={vehiculosExtra}
+            vehiculosPerfiles={vehiculosPerfiles}
+          />
+        )}
+        {tab === 'salario' && (
+          <Salario
+            miembrosExtra={miembrosExtra}
+            salarios={salarios}
+            onCambiar={actualizarSalario}
+            onNuevoMiembro={nuevoMiembro}
+          />
+        )}
+        {tab === 'ajustes' && (
+          <Ajustes
+            escaneos={escaneos}
+            registros={registros}
+            extras={extras}
+            miembrosExtra={miembrosExtra}
+            onNuevoMiembro={nuevoMiembro}
+            onQuitarMiembro={quitarMiembro}
+            fichasSalud={fichasSalud}
+            onActualizarFichaSalud={actualizarFichaSalud}
+            onAbrirSOS={abrirSOS}
+            vehiculosExtra={vehiculosExtra}
+            vehiculosPerfiles={vehiculosPerfiles}
+            onNuevoVehiculo={nuevoVehiculo}
+            onQuitarVehiculo={quitarVehiculo}
+            onActualizarVehiculoPerfil={actualizarVehiculoPerfil}
+            salarios={salarios}
+            onRestaurarCopia={restaurarCopia}
+            borrarTodo={borrarTodo}
+          />
+        )}
+        {tab === 'manual' && <Manual />}
+      </div>
+      {tab === 'inicio' && (
+        <button type="button" className="fab no-print" aria-label="Nuevo registro" onClick={nuevo}>
+          +
+        </button>
+      )}
+      <nav className="nav no-print">
+        <div className="nav-in">
+          {TABS.map(([id, t]) => (
+            <button
+              type="button"
+              key={id}
+              className={tab === id ? 'on' : ''}
+              onClick={() => setTab(id)}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <SOSModal
+        open={sosOpen}
+        miembrosExtra={miembrosExtra}
+        fichasSalud={fichasSalud}
+        initialMiembro={sosMiembro}
+        onClose={() => setSosOpen(false)}
+      />
+
+      {recienGuardados && recienGuardados.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Registro guardado"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#0066ff]">
+                <CheckCircle2 size={22} />
+                <h2 style={{ margin: 0, fontSize: 18 }}>Registro guardado</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setRecienGuardados(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f1f2f5] text-[#333333]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-col gap-3">
+              {recienGuardados.map((reg) => {
+                const yaDescargado = alarmaGuardadaIds.includes(reg.id);
+                return (
+                  <div
+                    key={reg.id}
+                    className="rounded-xl border border-[#e1e4ea] p-3"
+                  >
+                    <div className="font-semibold text-[#333333]">{reg.concepto}</div>
+                    <div className="mt-0.5 text-xs text-[#666666]">
+                      {fechaTxt(reg.fecha)}
+                      {reg.hora ? ` · ${reg.hora}` : ''}
+                      {!reg.esCita ? ` · ${eur(reg.importe)}` : ''}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{
+                        marginTop: 10,
+                        height: 'auto',
+                        minHeight: 46,
+                        padding: '10px 12px',
+                        fontSize: 14,
+                        lineHeight: 1.3,
+                        textAlign: 'center',
+                      }}
+                      onClick={() => {
+                        descargarAlarmaICS(reg);
+                        setAlarmaGuardadaIds((prev) =>
+                          prev.includes(reg.id) ? prev : [...prev, reg.id]
+                        );
+                      }}
+                    >
+                      <BellRing size={17} style={{ flexShrink: 0 }} />
+                      <span>{etiquetaAlarmaMovil(reg)}</span>
+                    </button>
+                    {yaDescargado && (
+                      <p className="mt-2 text-xs font-semibold text-[#0050cc]">
+                        Archivo .ics descargado con avisos 1 día antes y 1 hora antes. Ábrelo para
+                        guardarlo en el Calendario de tu móvil.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className="btn sec"
+              style={{ marginTop: 12 }}
+              onClick={() => setRecienGuardados(null)}
+            >
+              Continuar
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

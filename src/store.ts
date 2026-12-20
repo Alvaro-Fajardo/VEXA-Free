@@ -1,0 +1,370 @@
+export interface DocMeta {
+  id: string;
+  nombre: string;
+  tipo: string;
+  ruta: string;
+}
+
+export type TipoMiembro = 'persona' | 'mascota';
+
+export interface FichaSalud {
+  nombreId: string;
+  tipo: TipoMiembro;
+  nombreCompleto?: string;
+  dni?: string;
+  nhc?: string;
+  grupoSanguineo?: string;
+  direccion?: string;
+  telefono?: string;
+  telefonoEmergencia?: string;
+  microchip?: string;
+  afecciones?: string;
+  alergias?: string;
+  medicacion?: string;
+  docs?: DocMeta[];
+}
+
+export type TipoEventoSalud =
+  | 'Vacuna'
+  | 'Desparasitación'
+  | 'Revisión médica'
+  | 'Analítica'
+  | 'Toma de medicación';
+
+export const TIPOS_EVENTO_SALUD: TipoEventoSalud[] = [
+  'Vacuna',
+  'Desparasitación',
+  'Revisión médica',
+  'Analítica',
+  'Toma de medicación',
+];
+
+export const GRUPOS_SANGUINEOS = ['', 'O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'];
+
+export type TipoCombustible = 'Gasolina' | 'Diésel' | 'Híbrido' | 'Eléctrico';
+
+export const TIPOS_COMBUSTIBLE: TipoCombustible[] = [
+  'Gasolina',
+  'Diésel',
+  'Híbrido',
+  'Eléctrico',
+];
+
+export interface VehiculoPerfil {
+  nombre: string;
+  matricula?: string;
+  combustible?: TipoCombustible;
+  kilometraje?: number;
+}
+
+// ---- Salario mensual por persona ----
+export interface GastoFijo {
+  id: string;
+  concepto: string;
+  importe: number;
+  recibo?: DocMeta;
+  creadoEn?: string; // fecha ISO en que se apuntó, para ordenar el registro
+}
+
+export interface CuotaCompra {
+  id: string;
+  concepto: string;
+  importeCuota: number;
+  cuotasQuedan: number;
+  cuotasTotales?: number;
+  recibo?: DocMeta;
+  creadoEn?: string;
+}
+
+export interface Reserva {
+  id: string;
+  concepto: string;
+  importeMensual: number;
+  objetivo?: number;
+  creadoEn?: string;
+}
+
+export type ModoSalario = 'salario' | 'autonomo';
+export type TipoIngreso = 'evento' | 'venta' | 'factura';
+
+// Ingreso previsto de un autónomo/negocio: un evento, una venta o una factura.
+export interface IngresoPrevisto {
+  id: string;
+  nombre: string; // nombre del evento o de la factura
+  tipo: TipoIngreso;
+  fecha: string; // AAAA-MM-DD, la fecha que elija la persona
+  importePrevisto: number;
+  importeReal?: number; // opcional: lo que se ganó de verdad (0 = aún sin apuntar)
+  gastosAsociados: number; // gastos de ese evento/venta/factura
+  creadoEn?: string;
+}
+
+export interface SalarioPersona {
+  persona: string;
+  salario: number;
+  gastosFijos: GastoFijo[];
+  cuotas: CuotaCompra[];
+  reservas: Reserva[];
+  modo?: ModoSalario; // opcional: copias antiguas = 'salario'
+  ingresos?: IngresoPrevisto[]; // solo modo autónomo
+}
+
+export function salarioVacio(persona: string): SalarioPersona {
+  return { persona, salario: 0, gastosFijos: [], cuotas: [], reservas: [], modo: 'salario', ingresos: [] };
+}
+
+// Estimación del autónomo/negocio: ingresos previstos por mes y del año,
+// menos gastos asociados y menos gastos fijos/cuotas/reservas de cada mes.
+export function resumenAutonomo(s: SalarioPersona, anio = new Date().getFullYear()) {
+  const base = resumenSalario(s);
+  const ingresos = (s.ingresos || []).filter((i) => (i.fecha || '').startsWith(`${anio}-`));
+  const previstos = ingresos.reduce((t, i) => t + (Number(i.importePrevisto) || 0), 0);
+  const reales = ingresos.reduce((t, i) => t + (Number(i.importeReal) || 0), 0);
+  const gastosAsociados = ingresos.reduce((t, i) => t + (Number(i.gastosAsociados) || 0), 0);
+  const porMes = Array.from({ length: 12 }, (_, m) => {
+    const delMes = ingresos.filter((i) => Number((i.fecha || '').slice(5, 7)) === m + 1);
+    const previsto = delMes.reduce((t, i) => t + (Number(i.importePrevisto) || 0), 0);
+    const real = delMes.reduce((t, i) => t + (Number(i.importeReal) || 0), 0);
+    const gastos = delMes.reduce((t, i) => t + (Number(i.gastosAsociados) || 0), 0);
+    return {
+      mes: m,
+      previsto,
+      real,
+      gastosAsociados: gastos,
+      total: previsto - gastos - base.totalDescuentos,
+      cuantos: delMes.length,
+    };
+  });
+  return {
+    anio,
+    previstos,
+    reales,
+    gastosAsociados,
+    descuentosMes: base.totalDescuentos,
+    descuentosAnio: base.totalDescuentos * 12,
+    estimacionAnio: previstos - gastosAsociados - base.totalDescuentos * 12,
+    porMes,
+  };
+}
+
+export function resumenSalario(s: SalarioPersona) {
+  const gastosFijos = s.gastosFijos.reduce((t, g) => t + (Number(g.importe) || 0), 0);
+  const cuotas = s.cuotas.reduce(
+    (t, c) => t + (c.cuotasQuedan > 0 ? Number(c.importeCuota) || 0 : 0),
+    0
+  );
+  const reservas = s.reservas.reduce((t, r) => t + (Number(r.importeMensual) || 0), 0);
+  const salario = Number(s.salario) || 0;
+  return {
+    salario,
+    gastosFijos,
+    cuotas,
+    reservas,
+    totalDescuentos: gastosFijos + cuotas + reservas,
+    resto: salario - gastosFijos - cuotas - reservas,
+  };
+}
+
+export const INTERVENCIONES_TALLER = [
+  'Cambio de aceite',
+  'Filtro de aceite',
+  'Filtro de aire',
+  'Filtro de gasolina / combustible',
+  'Filtro de habitáculo / polen',
+  'Neumáticos (cambio, equilibrado o rotación)',
+  'Correa de distribución / accesorios',
+  'Frenos (pastillas y/o discos)',
+  'Batería',
+  'Chapa y pintura',
+  'Bujías / Calentadores',
+  'Líquidos (frenos, refrigerante, limpiaparabrisas)',
+  'Revisión general / Pre-ITV',
+  'ITV',
+  'Seguro del vehículo',
+  'Otra avería o reparación',
+] as const;
+
+export interface Registro {
+  id: string;
+  concepto: string;
+  categoria: string;
+  miembro: string;
+  fecha: string;
+  fechaFin?: string | null;
+  dias?: string[] | null;
+  importe: number;
+  pagado: boolean;
+  esCita: boolean;
+  hora: string | null;
+  nota: string | null;
+  vehiculo?: string | null;
+  kmIntervencion?: number | null;
+  tipoIntervencion?: string | null;
+  taller?: string | null;
+  proximaFecha?: string | null;
+  proximosKm?: number | null;
+  tipoSalud?: TipoEventoSalud | null;
+  observacionesSalud?: string | null;
+  pendienteManual?: boolean;
+  docs?: DocMeta[];
+}
+
+export function esRegistroCompletado(r: Registro, hoyIso = hoy()): boolean {
+  if (!r.esCita) return Boolean(r.pagado);
+  if (r.pagado) return true;
+  if (r.pendienteManual) return false;
+  return (r.fechaFin || r.fecha) < hoyIso;
+}
+
+export const MESES = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
+
+// VEXA Free es gratuita completa, sin límite de días ni funciones cerradas por fecha.
+
+export const CATS_GASTO = ['Vehículos', 'Hogar', 'Seguros', 'Ocio', 'Salud', 'Colegio', 'Mascotas'];
+export const CATS_CITA = ['Salud', 'Vehículos', 'Colegio', 'Mascotas', 'Trámites'];
+export const CATS_BASE = ['Vehículos', 'Hogar', 'Seguros', 'Ocio', 'Salud', 'Colegio', 'Mascotas', 'Trámites'];
+export const MIEMBROS = ['Toda la familia', 'Yo', 'Mascota'];
+export const REPETICIONES = ['No se repite', 'Mensual', 'Anual'];
+
+// ---- Fechas (texto AAAA-MM-DD, sin problemas de zona horaria) ----
+const pad = (n: number) => String(n).padStart(2, '0');
+export const iso = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
+export const parse = (s: string) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return { y, m, d };
+};
+
+export const hoy = () => {
+  const n = new Date();
+  return iso(n.getFullYear(), n.getMonth() + 1, n.getDate());
+};
+
+export const fechaTxt = (s: string) => {
+  const { y, m, d } = parse(s);
+  return `${pad(d)}/${pad(m)}/${y}`;
+};
+
+export const sumarMeses = (s: string, n: number) => {
+  const { y, m, d } = parse(s);
+  const t = y * 12 + (m - 1) + n;
+  const ny = Math.floor(t / 12);
+  const nm = (t % 12) + 1;
+  const ultimo = new Date(ny, nm, 0).getDate();
+  return iso(ny, nm, Math.min(d, ultimo));
+};
+
+// ---- Importes ----
+export const eur = (v: number) => `${Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')} €`;
+
+// Importe con céntimos, para salario, gastos fijos, cuotas y reservas.
+export const eur2 = (v: number) =>
+  `${(Number(v) || 0).toLocaleString('es-ES', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} €`;
+
+// Las citas NUNCA suman en los totales económicos.
+export const suma = (lista: Registro[]) =>
+  lista.filter((r) => !r.esCita).reduce((s, r) => s + Number(r.importe), 0);
+
+export const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// ---- Almacenamiento local PWA (compatible con claves previas de CapacitorStorage) ----
+const STORAGE_PREFIX = 'CapacitorStorage.';
+
+export async function cargar<T>(clave: string, porDefecto: T): Promise<T> {
+  try {
+    const raw =
+      localStorage.getItem(STORAGE_PREFIX + clave) ??
+      localStorage.getItem(clave);
+    return raw ? (JSON.parse(raw) as T) : porDefecto;
+  } catch {
+    return porDefecto;
+  }
+}
+
+export async function guardar<T>(clave: string, valor: T): Promise<void> {
+  try {
+    localStorage.setItem(STORAGE_PREFIX + clave, JSON.stringify(valor));
+  } catch (e) {
+    console.error('No se pudo guardar', e);
+  }
+}
+
+// ---- Datos de ejemplo (solo la primera vez que se abre la app) ----
+const g = (
+  id: string,
+  concepto: string,
+  categoria: string,
+  fecha: string,
+  importe: number,
+  pagado: boolean,
+  miembro = 'Toda la familia'
+): Registro => ({
+  id,
+  concepto,
+  categoria,
+  miembro,
+  fecha,
+  importe,
+  pagado,
+  esCita: false,
+  hora: null,
+  nota: null,
+});
+
+const c = (
+  id: string,
+  concepto: string,
+  categoria: string,
+  fecha: string,
+  hora: string,
+  miembro: string,
+  nota: string | null = null
+): Registro => ({
+  id,
+  concepto,
+  categoria,
+  miembro,
+  fecha,
+  importe: 0,
+  pagado: false,
+  esCita: true,
+  hora,
+  nota,
+});
+
+export const EJEMPLOS: Registro[] = [
+  g('e1', 'Cuota del gimnasio', 'Ocio', '2026-11-01', 39, true, 'Yo'),
+  g('e2', 'Consulta médica', 'Salud', '2026-11-05', 40, true, 'Toda la familia'),
+  g('e3', 'Veterinario', 'Mascotas', '2026-11-09', 55, true, 'Mascota'),
+  g('e4', 'Revisión de la moto', 'Vehículos', '2026-11-12', 85, true),
+  g('e5', 'Factura de la luz', 'Hogar', '2026-11-18', 62, true),
+  g('e6', 'ITV · Coche familiar', 'Vehículos', '2026-11-28', 45, false),
+  c('e7', 'Vacuna de la mascota', 'Mascotas', '2026-11-30', '11:00', 'Mascota', 'Clínica veterinaria'),
+  g('e8', 'Cuota del gimnasio', 'Ocio', '2026-12-01', 39, false, 'Yo'),
+  c('e9', 'Cita con el médico', 'Salud', '2026-12-03', '10:30', 'Toda la familia', 'Centro de salud'),
+  c('e10', 'Reunión del colegio', 'Colegio', '2026-12-10', '17:00', 'Toda la familia'),
+  g('e11', 'Seguro del hogar', 'Seguros', '2026-12-15', 312, false),
+  g('e12', 'Seguro del coche', 'Seguros', '2026-12-20', 280, false),
+];
+
+export const rangoTxt = (r: Registro) => {
+  if (r.dias && r.dias.length > 1) {
+    return `${fechaTxt(r.dias[0])} – ${fechaTxt(r.dias[r.dias.length - 1])} (${r.dias.length} días)`;
+  }
+  return r.fechaFin ? `${fechaTxt(r.fecha)} – ${fechaTxt(r.fechaFin)}` : fechaTxt(r.fecha);
+};
